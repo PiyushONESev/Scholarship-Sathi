@@ -24,6 +24,7 @@ import {
 import { QUICK_RESEARCH_SUGGESTIONS } from '../data/sampleResearchData';
 import sessionStore from '../services/sessionStore';
 import profileService from '../services/profileService';
+import healthService from '../services/healthService';
 import { formatDateTime, getStatusMeta } from '../utils/formatters';
 
 export default function DashboardPage() {
@@ -38,6 +39,26 @@ export default function DashboardPage() {
   const [historyError, setHistoryError] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [profile, setProfile] = useState(null);
+  const [healthState, setHealthState] = useState({
+    status: 'loading', // 'loading' | 'connected' | 'error'
+    message: 'Checking backend...',
+  });
+
+  const checkBackendHealth = async () => {
+    setHealthState({ status: 'loading', message: 'Checking backend...' });
+    try {
+      const data = await healthService.checkHealth();
+      setHealthState({
+        status: 'connected',
+        message: `Backend connected (${data?.status || 'ok'})`,
+      });
+    } catch (err) {
+      setHealthState({
+        status: 'error',
+        message: err?.message || 'Backend offline — using sample data',
+      });
+    }
+  };
 
   const loadDashboardData = async () => {
     setLoadingHistory(true);
@@ -61,6 +82,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     loadDashboardData();
+    checkBackendHealth();
   }, []);
 
   const handleSubmitQuestion = async (e) => {
@@ -120,6 +142,28 @@ export default function DashboardPage() {
                 Sample Preview Mode
               </Badge>
             )}
+            <button
+              type="button"
+              onClick={checkBackendHealth}
+              title={healthState.message}
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+            >
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${
+                  healthState.status === 'connected'
+                    ? 'bg-emerald-600'
+                    : healthState.status === 'loading'
+                    ? 'bg-blue-500 animate-pulse'
+                    : 'bg-amber-500'
+                }`}
+              />
+              {healthState.status === 'connected'
+                ? 'API Connected'
+                : healthState.status === 'loading'
+                ? 'Checking API...'
+                : 'API Offline'}
+            </button>
           </div>
           <h1 className="mt-3 font-display text-2xl font-bold text-navy-900 sm:text-3xl">
             Welcome back{profile?.fullName ? `, ${profile.fullName.split(' ')[0]}` : ''}
