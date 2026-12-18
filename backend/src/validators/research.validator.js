@@ -1,9 +1,7 @@
 import { z } from 'zod';
 
-const objectIdRegex = /^[a-fA-F0-9]{24}$/;
-
 export const sessionIdParamSchema = z.object({
-  sessionId: z.string().regex(objectIdRegex, 'Invalid sessionId')
+  sessionId: z.string().uuid('Invalid sessionId')
 });
 
 export const subQuestionSchema = z.object({
@@ -21,7 +19,7 @@ export const researchPlanSchema = z.object({
 
 export const createPlanSchema = z.object({
   question: z.string().trim().min(10, 'Question must be at least 10 characters').max(1500),
-  documentIds: z.array(z.string().regex(objectIdRegex, 'Invalid documentId')).max(10).optional().default([]),
+  documentIds: z.array(z.string().uuid('Invalid documentId')).max(10).optional().default([]),
   profileOverride: z
     .object({
       educationLevel: z.string().trim().max(80).nullable().optional(),
@@ -48,7 +46,7 @@ export const approvePlanSchema = z
 
 export const executeResearchSchema = z
   .object({
-    documentIds: z.array(z.string().regex(objectIdRegex, 'Invalid documentId')).max(10).optional()
+    documentIds: z.array(z.string().uuid('Invalid documentId')).max(10).optional()
   })
   .optional()
   .default({});
@@ -72,19 +70,42 @@ export const listTracesQuerySchema = z.object({
 });
 
 // Structured Research Report & Agent Trace Zod schemas (shared by agents & validators)
+
 export const reportScholarshipSchema = z.object({
   name: z.string().min(1),
   awardSummary: z.string().default(''),
   deadline: z.string().nullable().default(null),
+
   eligibilityAssessment: z.object({
     status: z
-      .enum(['likely_eligible', 'partially_matches', 'insufficient_info', 'ineligible_indicator'])
+      .enum([
+        'likely_eligible',
+        'partially_matches',
+        'insufficient_info',
+        'ineligible_indicator'
+      ])
       .default('insufficient_info'),
     notes: z.string().default('')
   }),
+
   confidence: z.enum(['high', 'medium', 'low']).default('low'),
-  citations: z.array(z.string()).default([])
+  citations: z.array(z.string()).default([]),
+
+  sourceType: z
+    .enum(['official_portal', 'scheme_guideline', 'other', 'unknown'])
+    .default('unknown'),
+
+  verificationStatus: z
+    .enum(['verified', 'partially_verified', 'unverified'])
+    .default('unverified'),
+
+  currentCycleStatus: z
+    .enum(['open', 'closed', 'upcoming', 'unknown'])
+    .default('unknown'),
+
+  lastVerifiedAt: z.string().nullable().default(null)
 });
+
 
 export const conflictItemSchema = z.object({
   conflictId: z.string().min(1),

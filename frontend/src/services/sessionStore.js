@@ -15,15 +15,18 @@ function clone(obj) {
 function loadLocalSampleSessions() {
   try {
     const raw = sessionStorage.getItem(SESSIONS_STORAGE_KEY);
+
     if (raw) {
       const parsed = JSON.parse(raw);
+
       if (Array.isArray(parsed) && parsed.length > 0) {
         return parsed;
       }
     }
-  } catch {
-    // Ignore storage issues
+  } catch (err) {
+    console.error('Failed to load sample sessions:', err);
   }
+
   return clone(SAMPLE_SESSIONS);
 }
 

@@ -26,6 +26,7 @@ const agentTraceSchema = new mongoose.Schema(
   { collection: 'agent_traces' }
 );
 
+agentTraceSchema.index({ userId: 1, sessionId: 1, timestamp: 1 });
 agentTraceSchema.index({ sessionId: 1, timestamp: 1 });
 agentTraceSchema.index({ sessionId: 1, runId: 1, timestamp: 1 });
 
