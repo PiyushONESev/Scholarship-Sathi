@@ -1,9 +1,7 @@
 import { z } from 'zod';
 
-const objectIdRegex = /^[a-fA-F0-9]{24}$/;
-
 export const sessionIdParamSchema = z.object({
-  sessionId: z.string().regex(objectIdRegex, 'Invalid sessionId')
+  sessionId: z.string().uuid('Invalid sessionId')
 });
 
 export const subQuestionSchema = z.object({
@@ -21,7 +19,7 @@ export const researchPlanSchema = z.object({
 
 export const createPlanSchema = z.object({
   question: z.string().trim().min(10, 'Question must be at least 10 characters').max(1500),
-  documentIds: z.array(z.string().regex(objectIdRegex, 'Invalid documentId')).max(10).optional().default([]),
+  documentIds: z.array(z.string().uuid('Invalid documentId')).max(10).optional().default([]),
   profileOverride: z
     .object({
       educationLevel: z.string().trim().max(80).nullable().optional(),
@@ -48,7 +46,7 @@ export const approvePlanSchema = z
 
 export const executeResearchSchema = z
   .object({
-    documentIds: z.array(z.string().regex(objectIdRegex, 'Invalid documentId')).max(10).optional()
+    documentIds: z.array(z.string().uuid('Invalid documentId')).max(10).optional()
   })
   .optional()
   .default({});

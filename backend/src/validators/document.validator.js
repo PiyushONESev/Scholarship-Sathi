@@ -1,9 +1,7 @@
 import { z } from 'zod';
 
-const objectIdRegex = /^[a-fA-F0-9]{24}$/;
-
 export const documentIdParamSchema = z.object({
-  documentId: z.string().regex(objectIdRegex, 'Invalid documentId')
+  documentId: z.string().uuid('Invalid documentId')
 });
 
 export const listDocumentsQuerySchema = z.object({

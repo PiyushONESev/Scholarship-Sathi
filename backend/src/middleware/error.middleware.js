@@ -44,20 +44,20 @@ export function errorHandler(err, req, res, _next) {
     });
   }
 
-  // Mongoose bad ObjectId
-  if (err?.name === 'CastError') {
+  // PostgreSQL invalid UUID / Mongoose CastError
+  if (err?.code === '22P02' || err?.name === 'CastError') {
     return res.status(400).json({
       success: false,
       error: {
         code: 'VALIDATION_ERROR',
-        message: `Invalid identifier for ${err.path}`,
-        details: [{ path: err.path, message: 'Invalid ObjectId format' }]
+        message: 'Invalid identifier format.',
+        details: [{ path: err.path || 'id', message: 'Invalid UUID format' }]
       }
     });
   }
 
-  // Mongoose duplicate key
-  if (err?.code === 11000) {
+  // PostgreSQL unique violation / Mongoose duplicate key
+  if (err?.code === '23505' || err?.code === 11000) {
     return res.status(409).json({
       success: false,
       error: {
