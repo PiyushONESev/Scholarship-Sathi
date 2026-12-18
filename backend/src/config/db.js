@@ -1,21 +1,47 @@
 import mongoose from 'mongoose';
 import { env } from './env.js';
 
-export async function connectDB() {
-  if (!env.MONGODB_URI) {
+let listenersAttached = false;
+
+function attachConnectionListeners() {
+  if (listenersAttached) return;
+  listenersAttached = true;
+
+  mongoose.connection.on('error', (err) => {
+    console.error('MongoDB runtime error:', err.message);
+  });
+
+  mongoose.connection.on('disconnected', () => {
+    console.warn('MongoDB disconnected.');
+  });
+}
+
+export async function connectDB(uriOverride) {
+  const uri = uriOverride !== undefined ? uriOverride : env.MONGODB_URI;
+
+  if (!uri) {
     console.warn('MONGODB_URI not set. Starting server without MongoDB connection.');
     return false;
   }
 
+  attachConnectionListeners();
+
   try {
-    await mongoose.connect(env.MONGODB_URI, {
+    await mongoose.connect(uri, {
       serverSelectionTimeoutMS: 5000
     });
-    console.log('Connected to MongoDB');
+    console.log('Connected to MongoDB Atlas');
     return true;
   } catch (err) {
+    // Never log the connection string/credentials
     console.error('MongoDB connection error:', err.message);
     return false;
+  }
+}
+
+export async function disconnectDB() {
+  if (mongoose.connection.readyState !== 0) {
+    await mongoose.disconnect();
   }
 }
 

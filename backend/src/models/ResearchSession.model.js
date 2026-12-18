@@ -79,5 +79,6 @@ const researchSessionSchema = new mongoose.Schema(
 );
 
 researchSessionSchema.index({ userId: 1, createdAt: -1 });
+researchSessionSchema.index({ userId: 1, status: 1, createdAt: -1 });
 
 export const ResearchSession = mongoose.model('ResearchSession', researchSessionSchema);

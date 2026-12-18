@@ -13,9 +13,13 @@ const documentSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     filename: { type: String, required: true, trim: true },
-    mimeType: { type: String, required: true },
-    sizeBytes: { type: Number, required: true },
-    rawTextLength: { type: Number, required: true },
+    mimeType: {
+      type: String,
+      required: true,
+      enum: ['application/pdf', 'text/plain', 'text/markdown', 'text/x-markdown']
+    },
+    sizeBytes: { type: Number, required: true, min: 1, max: 5 * 1024 * 1024 },
+    rawTextLength: { type: Number, required: true, min: 1 },
     chunks: { type: [chunkSchema], default: [] }
   },
   { timestamps: true }
