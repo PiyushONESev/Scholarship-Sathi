@@ -62,8 +62,12 @@ export async function reportNode(state) {
           deadline: null,
           eligibilityAssessment: vf.eligibilityAssessment,
           confidence: vf.confidence,
-          citations: vf.citations.filter((id) => validSourceIds.has(id))
-        })),
+          citations: vf.citations.filter((id) => validSourceIds.has(id)),
+          sourceType: vf.sourceType || 'unknown',
+          verificationStatus: vf.verificationStatus || 'unverified',
+          currentCycleStatus: vf.currentCycleStatus || 'unknown',
+          lastVerifiedAt: vf.lastVerifiedAt || null
+})),
         conflictsSection: state.conflicts || [],
         unansweredQuestions: Array.from(new Set(state.unansweredQuestions || [])),
         warnings,

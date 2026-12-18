@@ -1,3 +1,4 @@
+
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { searchWithTavily } from './providers/tavilySearch.provider.js';
@@ -10,11 +11,12 @@ const webSearchInputSchema = z.object({
 });
 
 /**
- * Modular Web Search Tool facade.
- * Selects Tavily when TAVILY_API_KEY is present, otherwise uses the clearly labelled mock adapter.
+ * Modular Web Search Tool.
+ * Uses Tavily when configured; otherwise uses mock search.
  */
 export async function webSearchTool(rawInput) {
   const parsed = webSearchInputSchema.safeParse(rawInput);
+
   if (!parsed.success) {
     return {
       status: 'error',
@@ -27,12 +29,16 @@ export async function webSearchTool(rawInput) {
   }
 
   const input = parsed.data;
-  const hasTavilyKey = Boolean(env.TAVILY_API_KEY && env.TAVILY_API_KEY.trim().length > 0);
+  const hasTavilyKey = Boolean(
+    env.TAVILY_API_KEY &&
+    env.TAVILY_API_KEY.trim().length > 0
+  );
 
   try {
     if (hasTavilyKey) {
       return await searchWithTavily(input);
     }
+
     return await searchWithMock(input);
   } catch (err) {
     return {
@@ -45,3 +51,4 @@ export async function webSearchTool(rawInput) {
     };
   }
 }
+
