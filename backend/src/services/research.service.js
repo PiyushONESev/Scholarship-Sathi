@@ -1,9 +1,6 @@
 import crypto from 'node:crypto';
+import { query } from '../config/db.js';
 import { env } from '../config/env.js';
-import { ResearchSession } from '../models/ResearchSession.model.js';
-import { ResearchReport } from '../models/ResearchReport.model.js';
-import { AgentTrace } from '../models/AgentTrace.model.js';
-import { User } from '../models/User.model.js';
 import { AppError } from '../middleware/error.middleware.js';
 import { verifyDocumentOwnership } from './document.service.js';
 import { emitSessionStatus, recordTrace } from './trace.service.js';
@@ -13,7 +10,7 @@ function assertSessionOwnership(session, userId) {
   if (!session) {
     throw new AppError(404, 'NOT_FOUND', 'Research session not found.');
   }
-  if (session.userId.toString() !== userId) {
+  if (session.user_id !== userId) {
     throw new AppError(403, 'FORBIDDEN', 'You do not have permission to access this research session.');
   }
 }
@@ -22,22 +19,32 @@ async function reconcileStaleRun(session) {
   if (
     session &&
     session.status === 'RUNNING' &&
-    session.runStartedAt &&
-    Date.now() - new Date(session.runStartedAt).getTime() > env.STALE_RUN_THRESHOLD_MS
+    session.run_started_at &&
+    Date.now() - new Date(session.run_started_at).getTime() > env.STALE_RUN_THRESHOLD_MS
   ) {
-    const staleRunId = session.activeRunId || 'unknown';
-    session.status = 'FAILED';
-    session.activeRunId = null;
-    session.errors.push({
+    const staleRunId = session.active_run_id || 'unknown';
+    const recoveryError = {
       agent: 'System',
       message: 'EXECUTION_TIMEOUT: Stale run exceeded maximum threshold and was recovered.',
       recoverable: false,
-      timestamp: new Date()
-    });
-    await session.save();
+      timestamp: new Date().toISOString()
+    };
+
+    const nextErrors = [...(session.errors || []), recoveryError];
+    await query(
+      `UPDATE research_sessions
+       SET status = 'FAILED', active_run_id = NULL, errors = $1::jsonb, updated_at = NOW()
+       WHERE id = $2`,
+      [JSON.stringify(nextErrors), session.id]
+    );
+
+    session.status = 'FAILED';
+    session.active_run_id = null;
+    session.errors = nextErrors;
+
     await recordTrace({
-      sessionId: session._id.toString(),
-      userId: session.userId.toString(),
+      sessionId: session.id,
+      userId: session.user_id,
       runId: staleRunId,
       agentName: 'System',
       eventType: 'AGENT_FAILED',
@@ -49,22 +56,24 @@ async function reconcileStaleRun(session) {
 
 export async function createResearchPlan({ userId, question, documentIds = [], profileOverride }) {
   const verifiedDocIds = await verifyDocumentOwnership({ userId, documentIds });
-  const user = await User.findById(userId).select('profile').lean();
-  const profileSnapshot = { ...(user?.profile || {}), ...(profileOverride || {}) };
+  const userRes = await query('SELECT profile FROM users WHERE id = $1 LIMIT 1', [userId]);
+  const profileSnapshot = { ...(userRes.rows[0]?.profile || {}), ...(profileOverride || {}) };
+  const title = question.slice(0, 72) + (question.length > 72 ? '...' : '');
 
-  const session = await ResearchSession.create({
-    userId,
-    title: question.slice(0, 72) + (question.length > 72 ? '...' : ''),
-    originalQuestion: question,
-    documentIds: verifiedDocIds,
-    profileSnapshot,
-    status: 'PLAN_READY',
-    planApproved: false
-  });
+  const { rows } = await query(
+    `INSERT INTO research_sessions (
+       user_id, title, original_question, document_ids, profile_snapshot, status, plan_approved
+     )
+     VALUES ($1, $2, $3, $4::uuid[], $5::jsonb, 'PLAN_READY', FALSE)
+     RETURNING *`,
+    [userId, title, question, verifiedDocIds, JSON.stringify(profileSnapshot)]
+  );
 
+  const session = rows[0];
   const runId = `plan-${crypto.randomUUID()}`;
+
   const result = await plannerGraph.invoke({
-    sessionId: session._id.toString(),
+    sessionId: session.id,
     userId,
     runId,
     mode: 'plan_only',
@@ -73,63 +82,90 @@ export async function createResearchPlan({ userId, question, documentIds = [], p
     originalQuestion: question
   });
 
-  session.researchPlan = result.researchPlan;
-  await session.save();
+  await query(
+    `UPDATE research_sessions
+     SET research_plan = $1::jsonb, updated_at = NOW()
+     WHERE id = $2`,
+    [JSON.stringify(result.researchPlan), session.id]
+  );
 
   return {
-    id: session._id.toString(),
+    id: session.id,
     title: session.title,
     status: session.status,
-    planApproved: session.planApproved,
-    documentIds: session.documentIds.map((id) => id.toString()),
-    originalQuestion: session.originalQuestion,
-    researchPlan: session.researchPlan,
-    createdAt: session.createdAt
+    planApproved: session.plan_approved,
+    documentIds: session.document_ids || [],
+    originalQuestion: session.original_question,
+    researchPlan: result.researchPlan,
+    createdAt: session.created_at
   };
 }
 
 export async function updateResearchPlan({ userId, sessionId, objective, subQuestions, approve = false }) {
-  const session = await ResearchSession.findById(sessionId);
+  const { rows } = await query('SELECT * FROM research_sessions WHERE id = $1 LIMIT 1', [sessionId]);
+  const session = rows[0];
   assertSessionOwnership(session, userId);
 
   if (!['PLAN_READY', 'PLAN_APPROVED'].includes(session.status)) {
     throw new AppError(409, 'INVALID_STATE_TRANSITION', `Cannot edit plan while session is in ${session.status} state.`);
   }
 
-  session.researchPlan = { objective, subQuestions };
-  session.planApproved = Boolean(approve);
-  session.status = approve ? 'PLAN_APPROVED' : 'PLAN_READY';
-  session.approvedAt = approve ? new Date() : null;
-  await session.save();
+  const nextPlan = { objective, subQuestions };
+  const nextStatus = approve ? 'PLAN_APPROVED' : 'PLAN_READY';
+  const approvedAt = approve ? new Date() : null;
 
+  const updated = await query(
+    `UPDATE research_sessions
+     SET research_plan = $1::jsonb,
+         plan_approved = $2,
+         status = $3,
+         approved_at = $4,
+         updated_at = NOW()
+     WHERE id = $5 AND user_id = $6
+     RETURNING status, plan_approved, approved_at, research_plan`,
+    [JSON.stringify(nextPlan), Boolean(approve), nextStatus, approvedAt, sessionId, userId]
+  );
+
+  const row = updated.rows[0];
   return {
-    status: session.status,
-    planApproved: session.planApproved,
-    approvedAt: session.approvedAt,
-    researchPlan: session.researchPlan
+    status: row.status,
+    planApproved: row.plan_approved,
+    approvedAt: row.approved_at,
+    researchPlan: row.research_plan
   };
 }
 
 export async function approveResearchPlan({ userId, sessionId }) {
-  const session = await ResearchSession.findById(sessionId);
+  const { rows } = await query('SELECT * FROM research_sessions WHERE id = $1 LIMIT 1', [sessionId]);
+  const session = rows[0];
   assertSessionOwnership(session, userId);
 
   if (!['PLAN_READY', 'PLAN_APPROVED'].includes(session.status)) {
     throw new AppError(409, 'INVALID_STATE_TRANSITION', `Cannot approve plan while session is in ${session.status} state.`);
   }
 
-  if (!session.planApproved) {
-    session.planApproved = true;
-    session.status = 'PLAN_APPROVED';
-    session.approvedAt = new Date();
-    await session.save();
+  if (!session.plan_approved) {
+    const updated = await query(
+      `UPDATE research_sessions
+       SET plan_approved = TRUE, status = 'PLAN_APPROVED', approved_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND user_id = $2
+       RETURNING id, status, plan_approved, approved_at`,
+      [sessionId, userId]
+    );
+    const row = updated.rows[0];
+    return {
+      sessionId: row.id,
+      status: row.status,
+      planApproved: row.plan_approved,
+      approvedAt: row.approved_at
+    };
   }
 
   return {
-    sessionId: session._id.toString(),
+    sessionId: session.id,
     status: session.status,
-    planApproved: session.planApproved,
-    approvedAt: session.approvedAt
+    planApproved: session.plan_approved,
+    approvedAt: session.approved_at
   };
 }
 
@@ -139,7 +175,8 @@ async function runGraphInBackground({ sessionId, userId, runId, followUpQuestion
 
   let finalStatus = 'FAILED';
   try {
-    const session = await ResearchSession.findById(sessionId);
+    const { rows } = await query('SELECT * FROM research_sessions WHERE id = $1 LIMIT 1', [sessionId]);
+    const session = rows[0];
     if (!session) return;
 
     const result = await Promise.race([
@@ -148,11 +185,11 @@ async function runGraphInBackground({ sessionId, userId, runId, followUpQuestion
         userId,
         runId,
         mode: followUpQuestion ? 'follow_up' : 'execute_research',
-        userProfile: session.profileSnapshot || {},
-        documentIds: (session.documentIds || []).map((id) => id.toString()),
-        originalQuestion: session.originalQuestion,
+        userProfile: session.profile_snapshot || {},
+        documentIds: session.document_ids || [],
+        originalQuestion: session.original_question,
         followUpQuestion,
-        researchPlan: session.researchPlan
+        researchPlan: session.research_plan
       }),
       new Promise((_, reject) => {
         controller.signal.addEventListener('abort', () => reject(new Error('Research execution timed out.')));
@@ -163,46 +200,83 @@ async function runGraphInBackground({ sessionId, userId, runId, followUpQuestion
     const hasFindings = (result.webFindings?.length || 0) + (result.docFindings?.length || 0) > 0;
     finalStatus = errors.length > 0 ? (hasFindings || result.finalReport ? 'PARTIAL_FAILURE' : 'FAILED') : 'COMPLETED';
 
+    let reportId = session.report_id;
+    let followUps = session.follow_ups || [];
+
     if (result.finalReport) {
-      const reportDoc = await ResearchReport.create({
-        sessionId,
-        userId,
-        runId,
-        ...result.finalReport
-      });
-      session.reportId = reportDoc._id;
+      const reportRes = await query(
+        `INSERT INTO research_reports (
+           session_id, user_id, run_id, title, executive_summary,
+           scholarships, conflicts_section, unanswered_questions, warnings, disclaimer
+         )
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10)
+         RETURNING id`,
+        [
+          sessionId,
+          userId,
+          runId,
+          result.finalReport.title,
+          result.finalReport.executiveSummary,
+          JSON.stringify(result.finalReport.scholarships || []),
+          JSON.stringify(result.finalReport.conflictsSection || []),
+          result.finalReport.unansweredQuestions || [],
+          result.finalReport.warnings || [],
+          result.finalReport.disclaimer
+        ]
+      );
+      reportId = reportRes.rows[0].id;
 
       if (followUpQuestion) {
-        session.followUps.push({
-          id: `fu-${crypto.randomUUID().slice(0, 8)}`,
-          runId,
-          question: followUpQuestion,
-          answerSummary: result.finalReport.executiveSummary,
-          citations: (result.citations || []).map((c) => c.sourceId),
-          createdAt: new Date()
-        });
+        followUps = [
+          ...followUps,
+          {
+            id: `fu-${crypto.randomUUID().slice(0, 8)}`,
+            runId,
+            question: followUpQuestion,
+            answerSummary: result.finalReport.executiveSummary,
+            citations: (result.citations || []).map((c) => c.sourceId),
+            createdAt: new Date().toISOString()
+          }
+        ];
       }
     }
 
-    session.citations = result.citations || [];
-    session.errors = errors;
-    session.status = finalStatus;
-    session.activeRunId = null;
-    await session.save();
+    await query(
+      `UPDATE research_sessions
+       SET report_id = $1,
+           citations = $2::jsonb,
+           errors = $3::jsonb,
+           follow_ups = $4::jsonb,
+           status = $5,
+           active_run_id = NULL,
+           updated_at = NOW()
+       WHERE id = $6`,
+      [
+        reportId,
+        JSON.stringify(result.citations || []),
+        JSON.stringify(errors),
+        JSON.stringify(followUps),
+        finalStatus,
+        sessionId
+      ]
+    );
   } catch (err) {
     finalStatus = 'FAILED';
-    await ResearchSession.findByIdAndUpdate(sessionId, {
-      status: 'FAILED',
-      activeRunId: null,
-      $push: {
-        errors: {
-          agent: 'System',
-          message: err.message || 'Execution failed',
-          recoverable: false,
-          timestamp: new Date()
-        }
-      }
-    }).catch(() => {});
+    const failError = {
+      agent: 'System',
+      message: err.message || 'Execution failed',
+      recoverable: false,
+      timestamp: new Date().toISOString()
+    };
+    await query(
+      `UPDATE research_sessions
+       SET status = 'FAILED',
+           active_run_id = NULL,
+           errors = COALESCE(errors, '[]'::jsonb) || $1::jsonb,
+           updated_at = NOW()
+       WHERE id = $2`,
+      [JSON.stringify([failError]), sessionId]
+    ).catch(() => {});
   } finally {
     clearTimeout(timeout);
     emitSessionStatus(sessionId, { status: finalStatus, runId });
@@ -210,40 +284,41 @@ async function runGraphInBackground({ sessionId, userId, runId, followUpQuestion
 }
 
 export async function startResearchExecution({ userId, sessionId, documentIds, idempotencyKey }) {
-  const existing = await ResearchSession.findById(sessionId);
+  const { rows } = await query('SELECT * FROM research_sessions WHERE id = $1 LIMIT 1', [sessionId]);
+  const existing = rows[0];
   assertSessionOwnership(existing, userId);
   await reconcileStaleRun(existing);
 
-  if (idempotencyKey && existing.idempotencyKeys?.includes(idempotencyKey)) {
-    return { sessionId, runId: existing.activeRunId || 'idempotent', status: existing.status };
+  if (idempotencyKey && existing.idempotency_keys?.includes(idempotencyKey)) {
+    return { sessionId, runId: existing.active_run_id || 'idempotent', status: existing.status };
   }
-
   if (existing.status === 'RUNNING') {
     throw new AppError(409, 'RUN_ALREADY_IN_PROGRESS', 'A research run is already in progress for this session.');
   }
-  if (existing.status === 'PLAN_READY' || !existing.planApproved) {
+  if (existing.status === 'PLAN_READY' || !existing.plan_approved) {
     throw new AppError(409, 'PLAN_NOT_APPROVED', 'Research plan must be reviewed and approved before execution.');
   }
   if (existing.status !== 'PLAN_APPROVED') {
     throw new AppError(409, 'INVALID_STATE_TRANSITION', `Cannot execute research from ${existing.status} state.`);
   }
 
-  const verifiedDocIds = documentIds ? await verifyDocumentOwnership({ userId, documentIds }) : existing.documentIds;
+  const verifiedDocIds = documentIds ? await verifyDocumentOwnership({ userId, documentIds }) : existing.document_ids;
   const runId = `run-${crypto.randomUUID()}`;
 
-  const locked = await ResearchSession.findOneAndUpdate(
-    { _id: sessionId, userId, status: 'PLAN_APPROVED' },
-    {
-      status: 'RUNNING',
-      activeRunId: runId,
-      runStartedAt: new Date(),
-      documentIds: verifiedDocIds,
-      ...(idempotencyKey ? { $push: { idempotencyKeys: idempotencyKey } } : {})
-    },
-    { new: true }
+  const locked = await query(
+    `UPDATE research_sessions
+     SET status = 'RUNNING',
+         active_run_id = $1,
+         run_started_at = NOW(),
+         document_ids = $2::uuid[],
+         idempotency_keys = CASE WHEN $3::text IS NOT NULL THEN array_append(idempotency_keys, $3::text) ELSE idempotency_keys END,
+         updated_at = NOW()
+     WHERE id = $4 AND user_id = $5 AND status = 'PLAN_APPROVED'
+     RETURNING id`,
+    [runId, verifiedDocIds, idempotencyKey || null, sessionId, userId]
   );
 
-  if (!locked) {
+  if (locked.rowCount === 0) {
     throw new AppError(409, 'RUN_ALREADY_IN_PROGRESS', 'Unable to acquire execution lock for this session.');
   }
 
@@ -255,33 +330,35 @@ export async function startResearchExecution({ userId, sessionId, documentIds, i
 }
 
 export async function startFollowUp({ userId, sessionId, question, idempotencyKey }) {
-  const existing = await ResearchSession.findById(sessionId);
+  const { rows } = await query('SELECT * FROM research_sessions WHERE id = $1 LIMIT 1', [sessionId]);
+  const existing = rows[0];
   assertSessionOwnership(existing, userId);
   await reconcileStaleRun(existing);
 
-  if (idempotencyKey && existing.idempotencyKeys?.includes(idempotencyKey)) {
-    return { sessionId, runId: existing.activeRunId || 'idempotent', status: existing.status };
+  if (idempotencyKey && existing.idempotency_keys?.includes(idempotencyKey)) {
+    return { sessionId, runId: existing.active_run_id || 'idempotent', status: existing.status };
   }
   if (existing.status === 'RUNNING') {
     throw new AppError(409, 'RUN_ALREADY_IN_PROGRESS', 'A research run is already in progress.');
   }
   if (!['COMPLETED', 'PARTIAL_FAILURE'].includes(existing.status)) {
-    throw new AppError(409, 'INVALID_STATE_TRANSITION', `Follow-ups require COMPLETED or PARTIAL_FAILURE status.`);
+    throw new AppError(409, 'INVALID_STATE_TRANSITION', 'Follow-ups require COMPLETED or PARTIAL_FAILURE status.');
   }
 
   const runId = `run-${crypto.randomUUID()}`;
-  const locked = await ResearchSession.findOneAndUpdate(
-    { _id: sessionId, userId, status: { $in: ['COMPLETED', 'PARTIAL_FAILURE'] } },
-    {
-      status: 'RUNNING',
-      activeRunId: runId,
-      runStartedAt: new Date(),
-      ...(idempotencyKey ? { $push: { idempotencyKeys: idempotencyKey } } : {})
-    },
-    { new: true }
+  const locked = await query(
+    `UPDATE research_sessions
+     SET status = 'RUNNING',
+         active_run_id = $1,
+         run_started_at = NOW(),
+         idempotency_keys = CASE WHEN $2::text IS NOT NULL THEN array_append(idempotency_keys, $2::text) ELSE idempotency_keys END,
+         updated_at = NOW()
+     WHERE id = $3 AND user_id = $4 AND status IN ('COMPLETED', 'PARTIAL_FAILURE')
+     RETURNING id`,
+    [runId, idempotencyKey || null, sessionId, userId]
   );
 
-  if (!locked) {
+  if (locked.rowCount === 0) {
     throw new AppError(409, 'RUN_ALREADY_IN_PROGRESS', 'Unable to acquire execution lock.');
   }
 
@@ -293,64 +370,76 @@ export async function startFollowUp({ userId, sessionId, question, idempotencyKe
 }
 
 export async function getResearchSession({ userId, sessionId }) {
-  const session = await ResearchSession.findById(sessionId);
+  const { rows } = await query('SELECT * FROM research_sessions WHERE id = $1 LIMIT 1', [sessionId]);
+  const session = rows[0];
   assertSessionOwnership(session, userId);
   await reconcileStaleRun(session);
 
-  const report = session.reportId ? await ResearchReport.findById(session.reportId).lean() : null;
+  let report = null;
+  if (session.report_id) {
+    const repRes = await query('SELECT * FROM research_reports WHERE id = $1 LIMIT 1', [session.report_id]);
+    report = repRes.rows[0] || null;
+  }
 
   return {
-    id: session._id.toString(),
+    id: session.id,
     title: session.title,
     status: session.status,
-    planApproved: session.planApproved,
-    activeRunId: session.activeRunId,
-    documentIds: (session.documentIds || []).map((id) => id.toString()),
-    originalQuestion: session.originalQuestion,
-    researchPlan: session.researchPlan,
+    planApproved: session.plan_approved,
+    activeRunId: session.active_run_id,
+    documentIds: session.document_ids || [],
+    originalQuestion: session.original_question,
+    researchPlan: session.research_plan,
     report: report
       ? {
           title: report.title,
-          executiveSummary: report.executiveSummary,
+          executiveSummary: report.executive_summary,
           scholarships: report.scholarships,
-          conflictsSection: report.conflictsSection,
-          unansweredQuestions: report.unansweredQuestions,
+          conflictsSection: report.conflicts_section,
+          unansweredQuestions: report.unanswered_questions,
           warnings: report.warnings,
           disclaimer: report.disclaimer
         }
       : null,
     citations: session.citations || [],
     errors: session.errors || [],
-    followUps: session.followUps || [],
-    createdAt: session.createdAt,
-    updatedAt: session.updatedAt
+    followUps: session.follow_ups || [],
+    createdAt: session.created_at,
+    updatedAt: session.updated_at
   };
 }
 
 export async function listUserSessions({ userId, page = 1, limit = 20, status }) {
-  const filter = { userId };
-  if (status) filter.status = status;
+  const offset = (page - 1) * limit;
+  const params = status ? [userId, status, limit, offset] : [userId, limit, offset];
+  const whereClause = status ? 'WHERE user_id = $1 AND status = $2' : 'WHERE user_id = $1';
+  const limitParam = status ? '$3' : '$2';
+  const offsetParam = status ? '$4' : '$3';
 
-  const skip = (page - 1) * limit;
-  const [sessions, totalItems] = await Promise.all([
-    ResearchSession.find(filter)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .select('title status createdAt updatedAt')
-      .lean(),
-    ResearchSession.countDocuments(filter)
+  const countParams = status ? [userId, status] : [userId];
+
+  const [rowsRes, countRes] = await Promise.all([
+    query(
+      `SELECT id, title, status, created_at, updated_at
+       FROM research_sessions
+       ${whereClause}
+       ORDER BY created_at DESC
+       LIMIT ${limitParam} OFFSET ${offsetParam}`,
+      params
+    ),
+    query(`SELECT COUNT(*)::int AS total FROM research_sessions ${whereClause}`, countParams)
   ]);
 
+  const totalItems = countRes.rows[0]?.total || 0;
   const totalPages = Math.max(1, Math.ceil(totalItems / limit));
 
   return {
-    items: sessions.map((s) => ({
-      id: s._id.toString(),
+    items: rowsRes.rows.map((s) => ({
+      id: s.id,
       title: s.title,
       status: s.status,
-      createdAt: s.createdAt,
-      updatedAt: s.updatedAt
+      createdAt: s.created_at,
+      updatedAt: s.updated_at
     })),
     pagination: {
       page,
@@ -364,32 +453,44 @@ export async function listUserSessions({ userId, page = 1, limit = 20, status })
 }
 
 export async function listSessionTraces({ userId, sessionId, page = 1, limit = 50, runId }) {
-  const session = await ResearchSession.findById(sessionId).select('userId').lean();
-  assertSessionOwnership(session, userId);
+  const sessionRes = await query('SELECT id, user_id FROM research_sessions WHERE id = $1 LIMIT 1', [sessionId]);
+  assertSessionOwnership(sessionRes.rows[0], userId);
 
-  const filter = { sessionId };
-  if (runId) filter.runId = runId;
+  const offset = (page - 1) * limit;
+  const whereClause = runId ? 'WHERE session_id = $1 AND run_id = $2' : 'WHERE session_id = $1';
+  const params = runId ? [sessionId, runId, limit, offset] : [sessionId, limit, offset];
+  const limitParam = runId ? '$3' : '$2';
+  const offsetParam = runId ? '$4' : '$3';
+  const countParams = runId ? [sessionId, runId] : [sessionId];
 
-  const skip = (page - 1) * limit;
-  const [traces, totalItems] = await Promise.all([
-    AgentTrace.find(filter).sort({ timestamp: 1 }).skip(skip).limit(limit).lean(),
-    AgentTrace.countDocuments(filter)
+  const [tracesRes, countRes] = await Promise.all([
+    query(
+      `SELECT id, run_id, agent_name, event_type, status, tool_name,
+              tool_input, tool_output_summary, error_message, duration_ms, timestamp
+       FROM agent_traces
+       ${whereClause}
+       ORDER BY timestamp ASC
+       LIMIT ${limitParam} OFFSET ${offsetParam}`,
+      params
+    ),
+    query(`SELECT COUNT(*)::int AS total FROM agent_traces ${whereClause}`, countParams)
   ]);
 
+  const totalItems = countRes.rows[0]?.total || 0;
   const totalPages = Math.max(1, Math.ceil(totalItems / limit));
 
   return {
-    items: traces.map((t) => ({
-      id: t._id.toString(),
-      runId: t.runId,
-      agentName: t.agentName,
-      eventType: t.eventType,
+    items: tracesRes.rows.map((t) => ({
+      id: t.id,
+      runId: t.run_id,
+      agentName: t.agent_name,
+      eventType: t.event_type,
       status: t.status,
-      toolName: t.toolName,
-      toolInput: t.toolInput,
-      toolOutputSummary: t.toolOutputSummary,
-      errorMessage: t.errorMessage,
-      durationMs: t.durationMs,
+      toolName: t.tool_name,
+      toolInput: t.tool_input,
+      toolOutputSummary: t.tool_output_summary,
+      errorMessage: t.error_message,
+      durationMs: t.duration_ms,
       timestamp: t.timestamp
     })),
     pagination: {
@@ -404,6 +505,6 @@ export async function listSessionTraces({ userId, sessionId, page = 1, limit = 5
 }
 
 export async function assertSessionOwnerOnly({ userId, sessionId }) {
-  const session = await ResearchSession.findById(sessionId).select('userId').lean();
-  assertSessionOwnership(session, userId);
+  const { rows } = await query('SELECT id, user_id FROM research_sessions WHERE id = $1 LIMIT 1', [sessionId]);
+  assertSessionOwnership(rows[0], userId);
 }

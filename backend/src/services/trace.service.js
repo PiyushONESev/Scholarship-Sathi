@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { AgentTrace } from '../models/AgentTrace.model.js';
+import { query } from '../config/db.js';
 
 const traceEmitter = new EventEmitter();
 traceEmitter.setMaxListeners(100);
@@ -50,31 +50,41 @@ export async function recordTrace({
   const safeOutput = sanitizeValue(toolOutputSummary);
   const safeError = errorMessage ? sanitizeValue(String(errorMessage)) : null;
 
-  const trace = await AgentTrace.create({
-    sessionId,
-    userId,
-    runId,
-    agentName,
-    eventType,
-    status,
-    toolName,
-    toolInput: safeInput,
-    toolOutputSummary: safeOutput,
-    errorMessage: safeError,
-    durationMs
-  });
+  const { rows } = await query(
+    `INSERT INTO agent_traces (
+       session_id, user_id, run_id, agent_name, event_type, status,
+       tool_name, tool_input, tool_output_summary, error_message, duration_ms
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11)
+     RETURNING id, run_id, agent_name, event_type, status, tool_name,
+               tool_input, tool_output_summary, error_message, duration_ms, timestamp`,
+    [
+      sessionId,
+      userId,
+      runId,
+      agentName,
+      eventType,
+      status,
+      toolName,
+      safeInput !== null ? JSON.stringify(safeInput) : null,
+      safeOutput !== null ? JSON.stringify(safeOutput) : null,
+      safeError,
+      durationMs
+    ]
+  );
 
+  const trace = rows[0];
   const dto = {
-    id: trace._id.toString(),
-    runId: trace.runId,
-    agentName: trace.agentName,
-    eventType: trace.eventType,
+    id: trace.id,
+    runId: trace.run_id,
+    agentName: trace.agent_name,
+    eventType: trace.event_type,
     status: trace.status,
-    toolName: trace.toolName,
-    toolInput: trace.toolInput,
-    toolOutputSummary: trace.toolOutputSummary,
-    errorMessage: trace.errorMessage,
-    durationMs: trace.durationMs,
+    toolName: trace.tool_name,
+    toolInput: trace.tool_input,
+    toolOutputSummary: trace.tool_output_summary,
+    errorMessage: trace.error_message,
+    durationMs: trace.duration_ms,
     timestamp: trace.timestamp
   };
 
@@ -114,7 +124,6 @@ export function consumeStreamTicket(rawTicket, sessionId) {
   const record = streamTickets.get(hash);
   if (!record) return null;
 
-  // Single-use atomic pop
   streamTickets.delete(hash);
 
   if (Date.now() > record.expiresAt) return null;
