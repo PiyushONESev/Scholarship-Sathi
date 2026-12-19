@@ -5,8 +5,10 @@ import { getAuthToken } from '../../services/apiClient';
 export default function ProtectedRoute({ children }) {
   const location = useLocation();
   const token = getAuthToken();
+  const sampleView =
+    sessionStorage.getItem('scholarship_sample_view') === 'true';
 
-  if (!token) {
+  if (!token && !sampleView) {
     return (
       <Navigate
         to="/login"

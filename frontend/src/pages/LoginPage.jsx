@@ -13,6 +13,11 @@ export default function LoginPage() {
     setForm({ ...form, [e.target.name]: e.target.value });
   }
 
+  function handleSampleView() {
+    sessionStorage.setItem('scholarship_sample_view', 'true');
+    navigate('/dashboard');
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
@@ -20,6 +25,7 @@ export default function LoginPage() {
 
     try {
       await authService.login(form);
+      sessionStorage.removeItem('scholarship_sample_view');
       navigate('/dashboard');
     } catch (err) {
       setError(err.message || 'Login failed. Please try again.');
@@ -77,6 +83,24 @@ export default function LoginPage() {
             {loading ? 'Signing in...' : 'Sign In'}
           </button>
         </form>
+
+        <div className="my-5 flex items-center gap-3">
+          <div className="h-px flex-1 bg-slate-200" />
+          <span className="text-xs text-slate-400">OR</span>
+          <div className="h-px flex-1 bg-slate-200" />
+        </div>
+
+        <button
+          type="button"
+          onClick={handleSampleView}
+          className="w-full rounded-lg border border-blue-700 px-4 py-3 font-semibold text-blue-700 hover:bg-blue-50"
+        >
+          Continue with Sample View
+        </button>
+
+        <p className="mt-2 text-center text-xs text-slate-500">
+          Explore the dashboard using illustrative sample data. No login required.
+        </p>
 
         <p className="mt-6 text-center text-sm text-slate-600">
           Don't have an account?{' '}
