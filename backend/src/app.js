@@ -11,11 +11,21 @@ import researchRoutes from './routes/research.routes.js';
 
 const app = express();
 
-app.use(helmet());
+const allowedOrigins = env.CORS_ORIGIN
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 app.use(
   cors({
-    origin: env.CORS_ORIGIN,
-    credentials: true
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+
+      return callback(new Error('Not allowed by CORS'));
+    },
+    credentials: true,
   })
 );
 app.use(express.json({ limit: '1mb' }));
