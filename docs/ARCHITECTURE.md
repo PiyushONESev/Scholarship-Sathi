@@ -1,513 +1,676 @@
-# ScholarshipSaathi — System Architecture & Engineering Blueprint
+# ScholarshipSaathi — System Architecture & Engineering Documentation
 
+> **Project:** ScholarshipSaathi  
 > **Hackathon Theme:** Theme 4 – Research & Knowledge Agents  
-> **Team:** 2 Developers (Parallel Frontend & Backend tracks via GitHub)  
-> **Target Timeline:** 20-Hour Hackathon MVP
+> **Architecture:** React + Node.js + Supabase + LangGraph  
+> **AI Integration:** Google Gemini + Tavily
 
 ---
 
-## 1. Executive Summary
+# 1. Executive Summary
 
-**ScholarshipSaathi** is an AI-powered multi-agent research assistant that helps students discover, investigate, compare, and understand scholarship opportunities. Rather than acting as a generic chatbot or an auto-apply bot, it runs an explicit, observable, human-in-the-loop research pipeline:
+**ScholarshipSaathi** is an AI-powered scholarship research assistant designed to simplify scholarship discovery, investigation, comparison, and understanding.
 
-1. **Plan:** Breaks a student's natural-language question into an **editable research plan** of sub-questions.
-2. **Investigate (Multi-Source):** Queries **external web sources** and **internal/uploaded documents** in parallel.
-3. **Verify:** Cross-checks eligibility criteria, flags conflicting or uncertain data (e.g., mismatched deadlines or award amounts), and validates citations.
-4. **Synthesize:** Produces a **structured research report** with verifiable citations, explicit uncertainties, and unanswered questions—while supporting **follow-up questions** and displaying **live agent execution traces**.
+Instead of acting as a generic chatbot or an automated application submission tool, ScholarshipSaathi uses a structured, multi-agent research workflow.
 
-### Core Guardrails
-- **No Hallucinated Facts:** Every scholarship claim must map to a retrieved source (`url` or `documentId`). Unbacked claims are dropped or marked unverified.
-- **No Eligibility Guarantees:** The system explains eligibility criteria and highlights potential gaps/uncertainties; it never guarantees acceptance or eligibility.
-- **No Auto-Submission:** ScholarshipSaathi is strictly a research and knowledge assistant; it never submits applications on a student's behalf.
-- **Backend-Only Secrets:** `GEMINI_API_KEY`, search API keys, `JWT_SECRET`, and `MONGODB_URI` remain strictly on the backend.
+The platform follows five major stages:
+
+1. **Plan:** Understands the student's requirements and creates a structured, editable research plan.
+2. **Investigate:** Searches external web sources and analyses uploaded documents.
+3. **Verify:** Checks findings, identifies conflicting information, and highlights uncertainties.
+4. **Synthesize:** Generates organised research reports with source references.
+5. **Follow Up:** Supports additional questions based on previous research findings.
+
+The system uses five specialised AI agents coordinated through LangGraph.
+
+## Core Guardrails
+
+- **Source-Based Findings:** Research claims should be supported by retrieved sources or clearly identified as unverified.
+- **No Eligibility Guarantees:** The platform highlights potential eligibility matches without guaranteeing acceptance.
+- **No Auto-Submission:** ScholarshipSaathi does not submit scholarship applications on behalf of students.
+- **Backend-Only Secrets:** API keys, database credentials, and JWT secrets remain on the backend.
+- **Transparent Research:** Conflicting or uncertain information should be identified rather than silently presented as verified facts.
 
 ---
 
-## 2. Proposed Folder Structure
+# 2. Project Folder Structure
 
-A clean monorepo layout that lets two developers work independently with minimal merge conflicts:
+The following structure represents the confirmed backend organisation.
 
 ```text
-ScholarshipSathi/
+Scholarship-Sathi/
 ├── docs/
-│   ├── ARCHITECTURE.md              # System design, LangGraph state, DB schema, MVP scope
-│   └── API_CONTRACT.md              # REST + SSE API contract & Zod/JSON schemas
+│   ├── ARCHITECTURE.md
+│   └── API_CONTRACT.md
+│
 ├── backend/
-│   ├── package.json
-│   ├── .env.example                 # Template for backend environment variables
 │   ├── src/
-│   │   ├── server.js                # Entry point: DB connect + Express listen
-│   │   ├── app.js                   # Express app, CORS, JSON parser, routes, error handler
+│   │   ├── agents/
+│   │   │   ├── state.js
+│   │   │   └── nodes/
+│   │   │       ├── planner.node.js
+│   │   │       ├── webResearch.node.js
+│   │   │       ├── docResearch.node.js
+│   │   │       ├── verification.node.js
+│   │   │       └── report.node.js
+│   │   │
 │   │   ├── config/
-│   │   │   ├── env.js               # Zod-validated environment configuration
-│   │   │   └── db.js                # MongoDB Atlas connection via Mongoose
+│   │   │   ├── db.js
+│   │   │   ├── env.js
+│   │   │   └── supabase.js
+│   │   │
 │   │   ├── middleware/
-│   │   │   ├── auth.middleware.js    # JWT verification -> req.user
-│   │   │   ├── validate.middleware.js# Zod request body/query/params validator
-│   │   │   └── error.middleware.js  # Centralized error formatter
-│   │   ├── models/                  # Mongoose schemas
-│   │   │   ├── User.model.js
-│   │   │   ├── ResearchSession.model.js
-│   │   │   ├── Document.model.js
-│   │   │   ├── ScholarshipKB.model.js
-│   │   │   └── AgentTrace.model.js
-│   │   ├── validators/              # Shared Zod schemas for API & agent I/O
-│   │   │   ├── auth.validator.js
-│   │   │   ├── research.validator.js
-│   │   │   └── document.validator.js
+│   │   │   ├── error.middleware.js
+│   │   │   ├── rateLimit.middleware.js
+│   │   │   ├── upload.middleware.js
+│   │   │   └── validate.middleware.js
+│   │   │
 │   │   ├── routes/
 │   │   │   ├── auth.routes.js
-│   │   │   ├── research.routes.js
 │   │   │   ├── document.routes.js
-│   │   │   └── health.routes.js
-│   │   ├── controllers/
-│   │   │   ├── auth.controller.js
-│   │   │   ├── research.controller.js
-│   │   │   └── document.controller.js
+│   │   │   ├── health.routes.js
+│   │   │   └── research.routes.js
+│   │   │
+│   │   ├── seeds/
+│   │   │   └── scholarships.seed.js
+│   │   │
 │   │   ├── services/
 │   │   │   ├── auth.service.js
-│   │   │   ├── research.service.js  # Orchestrates sessions, plan edits, follow-ups
-│   │   │   ├── document.service.js  # PDF/text parsing, chunking, persistence
-│   │   │   ├── trace.service.js     # Persists & emits live SSE trace events
-│   │   │   └── llm.service.js       # Gemini client wrapper + structured output helper
-│   │   ├── agents/                  # LangGraph.js multi-agent system
-│   │   │   ├── state.js             # LangGraph Annotation / StateGraph schema
-│   │   │   ├── graph.js             # Compiled StateGraph (plan -> research -> verify -> report)
-│   │   │   ├── nodes/
-│   │   │   │   ├── planner.node.js
-│   │   │   │   ├── webResearch.node.js
-│   │   │   │   ├── docResearch.node.js
-│   │   │   │   ├── verification.node.js
-│   │   │   │   └── report.node.js
-│   │   │   └── prompts/             # Versioned system prompts per agent
-│   │   ├── tools/                   # Deterministic tool interfaces
-│   │   │   ├── webSearch.tool.js    # Modular web search facade (selects active provider)
-│   │   │   ├── docRetrieval.tool.js # Internal KB + uploaded document search
+│   │   │   ├── document.service.js
+│   │   │   ├── llm.service.js
+│   │   │   ├── research.service.js
+│   │   │   └── trace.service.js
+│   │   │
+│   │   ├── tools/
+│   │   │   ├── webSearch.tool.js
 │   │   │   └── providers/
-│   │   │       ├── tavilySearch.provider.js # Tavily Search API adapter (TAVILY_API_KEY)
-│   │   │       └── mockSearch.provider.js   # Dev-only clearly labelled mock adapter
-│   │   └── seeds/
-│   │       └── scholarships.seed.js # Curated initial ScholarshipKB seed script
-│   └── tests/                       # Unit & integration tests (tools, validators, graph)
+│   │   │       ├── mockSearch.provider.js
+│   │   │       └── tavilySearch.provider.js
+│   │   │
+│   │   ├── validators/
+│   │   │   ├── auth.validator.js
+│   │   │   ├── document.validator.js
+│   │   │   └── research.validator.js
+│   │   │
+│   │   └── db/
+│   │       └── migrations/
+│   │           ├── 001_init.sql
+│   │           └── 002_storage_bucket.sql
+│   │
+│   └── package.json
+│
 └── frontend/
-    ├── package.json
-    ├── .env.example                 # VITE_API_BASE_URL only
-    ├── index.html
-    ├── tailwind.config.js
-    └── src/
-        ├── main.jsx
-        ├── App.jsx                  # React Router routes + AuthProvider
-        ├── api/                     # Typed fetch wrappers matching API_CONTRACT.md
-        │   ├── client.js            # Base fetch with JWT header & error normalization
-        │   ├── auth.api.js
-        │   ├── research.api.js
-        │   └── document.api.js
-        ├── context/
-        │   └── AuthContext.jsx
-        ├── pages/
-        │   ├── LoginPage.jsx
-        │   ├── RegisterPage.jsx
-        │   ├── DashboardPage.jsx    # Past sessions, quick start, upload docs
-        │   └── ResearchWorkspacePage.jsx # Main split-pane research & trace UI
-        ├── components/
-        │   ├── layout/
-        │   │   └── Navbar.jsx
-        │   ├── research/
-        │   │   ├── QuestionInput.jsx
-        │   │   ├── ResearchPlanEditor.jsx  # Edit/add/remove sub-questions & approve
-        │   │   ├── ReportViewer.jsx        # Structured report + inline citations
-        │   │   ├── ConflictsPanel.jsx      # Highlighted conflicting/uncertain info
-        │   │   ├── FollowUpBar.jsx         # Follow-up question input
-        │   │   └── AgentTracePanel.jsx     # Live execution timeline + tool I/O logs
-        │   └── documents/
-        │       └── DocumentUploader.jsx    # Upload PDF/TXT & view indexed docs
-        └── utils/
-            └── formatters.js
+    ├── src/
+    │   ├── components/
+    │   ├── pages/
+    │   ├── services/
+    │   └── App.jsx
+    └── package.json
 ```
+
+*Note: The frontend structure above is a high-level representation. The backend tree lists the confirmed files.*
 
 ---
 
-## 3. Frontend & Backend Architecture
+# 3. Frontend and Backend Architecture
 
-```mermaid
-flowchart LR
-    subgraph Frontend ["Frontend (React + Vite + Tailwind)"]
-        UI["Research Workspace UI"]
-        PlanUI["Research Plan Editor"]
-        TraceUI["Agent Trace Viewer"]
-        DocUI["Document Uploader"]
-    end
-
-    subgraph Backend ["Backend (Node.js + Express + Zod)"]
-        API["REST API + JWT Auth"]
-        SSE["SSE / Polling Trace Stream"]
-        Orchestrator["Research Service"]
-        Graph["LangGraph.js Multi-Agent Workflow"]
-        Tools["Web Search & Doc Retrieval Tools"]
-    end
-
-    subgraph External ["External & Data Layer"]
-        Mongo["MongoDB Atlas"]
-        Gemini["Gemini API"]
-        Search["Web Search API (Tavily / Google CSE)"]
-    end
-
-    UI -->|POST /research/plan| API
-    PlanUI -->|PATCH /research/:id/plan & POST /execute| API
-    TraceUI -->|GET /research/:id/traces or SSE| SSE
-    DocUI -->|POST /documents| API
-
-    API --> Orchestrator
-    Orchestrator --> Graph
-    Graph --> Gemini
-    Graph --> Tools
-    Graph -->|Emit traces| SSE
-    Tools --> Search
-    Tools --> Mongo
-    Orchestrator --> Mongo
-```
-
-### Key Architectural Decisions
-1. **Two-Phase Research Execution (Human-in-the-Loop Plan):**
-   - Phase 1 (`POST /api/research/plan`): Runs only the **Research Planner Agent** and returns an editable `researchPlan` (`subQuestions[]`) saved on `ResearchSession` with status `PLAN_READY`.
-   - Phase 2 (`POST /api/research/:sessionId/execute`): Accepts the user's edited `researchPlan` (optional inline edits or saved via `PATCH`), transitions the session to `RUNNING`, and invokes the remaining LangGraph pipeline (`WebResearch` + `DocResearch` → `Verification` → `Report`).
-2. **Real-Time Observability via SSE + Persistent Traces:**
-   - Every agent node start/completion and every tool invocation writes an `AgentTrace` record to MongoDB Atlas **and** publishes an event to an in-memory `EventEmitter` keyed by `sessionId`.
-   - Frontend subscribes via `GET /api/research/:sessionId/stream` (Server-Sent Events) with a fallback to `GET /api/research/:sessionId/traces` polling so page refreshes never lose execution history.
-3. **Strict Validation Boundary:**
-   - All incoming HTTP payloads are validated by Zod middleware before reaching controllers.
-   - All LLM outputs use structured JSON schemas (validated by Zod with retry/repair on parse failure) so downstream nodes and the UI receive predictable data.
-
----
-
-## 4. LangGraph.js Agent State & Workflow
-
-### 4.1 Graph Topology
+ScholarshipSaathi follows a client-server architecture.
 
 ```mermaid
 flowchart TD
-    START([Start]) --> ModeCheck{Execution Mode?}
-    ModeCheck -->|plan_only| Planner[1. Research Planner Agent]
-    Planner --> END_PLAN([Return Editable Plan])
+    A[Student] --> B[React + Vite Frontend]
+    B --> C[Express REST API]
 
-    ModeCheck -->|execute_research| ParallelStart([Dispatch Approved Plan])
-    ParallelStart --> WebAgent[2. Web Research Agent]
-    ParallelStart --> DocAgent[3. Document Research Agent]
-    WebAgent --> Verify[4. Verification Agent]
-    DocAgent --> Verify
-    Verify --> Report[5. Report Agent]
-    Report --> END_REPORT([Save Report & Traces])
+    C --> D[JWT Authentication]
+    C --> E[Research Service]
+    C --> F[Document Service]
 
-    ModeCheck -->|follow_up| FollowUpCheck{Needs New Search?}
-    FollowUpCheck -->|yes| ParallelStart
-    FollowUpCheck -->|no - answer from verified findings| Report
+    E --> G[LangGraph Workflow]
+    F --> H[Supabase Storage]
+
+    G --> I[Research Planner]
+    I --> J[Web Research]
+    I --> K[Document Research]
+
+    J --> L[Tavily Search]
+    K --> M[Supabase PostgreSQL]
+
+    J --> N[Verification Agent]
+    K --> N
+
+    N --> O[Report Agent]
+    O --> P[Research Report]
+
+    E --> M
+    F --> M
+    G --> Q[Agent Trace Service]
+
+    P --> B
 ```
 
-### 4.2 Shared LangGraph State Schema (`ResearchState`)
+## 3.1 Frontend Layer
 
-```javascript
-// Conceptual structure using LangGraph Annotation.Root
-const ResearchState = {
-  sessionId: "string",
-  userId: "string",
-  userProfile: {
-    educationLevel: "string | null",   // e.g. "Undergraduate", "Masters"
-    country: "string | null",
-    fieldOfStudy: "string | null",
-    gpaOrPercentage: "string | null",
-    financialNeed: "boolean | null",
-    targetYear: "number | null"
-  },
-  originalQuestion: "string",
-  followUpQuestion: "string | null",
-  previousReportSummary: "string | null",
+**Technologies:** React.js, Vite, Tailwind CSS.
 
-  // 1. Planner Output (Editable by user)
-  researchPlan: {
-    objective: "string",
-    subQuestions: [
-      {
-        id: "string",
-        question: "string",
-        sourceTargets: ["web", "documents"],
-        searchQueries: ["string"],
-        enabled: "boolean"
-      }
-    ]
-  },
+The frontend provides the user interface for interacting with ScholarshipSaathi.
 
-  // 2 & 3. Raw Findings (Appended via reducers from parallel branches)
-  webFindings: [
-    {
-      findingId: "string",
-      subQuestionId: "string",
-      scholarshipName: "string",
-      claim: "string",
-      eligibilityDetails: "string",
-      deadline: "string | null",
-      awardAmount: "string | null",
-      source: {
-        sourceId: "string",
-        sourceType: "web",
-        title: "string",
-        url: "string",
-        snippet: "string",
-        retrievedAt: "ISO8601"
-      }
-    }
-  ],
-  docFindings: [
-    {
-      findingId: "string",
-      subQuestionId: "string",
-      scholarshipName: "string",
-      claim: "string",
-      eligibilityDetails: "string",
-      deadline: "string | null",
-      awardAmount: "string | null",
-      source: {
-        sourceId: "string",
-        sourceType: "uploaded_document | internal_kb",
-        title: "string",
-        documentId: "string",
-        chunkIndex: "number",
-        excerpt: "string",
-        retrievedAt: "ISO8601"
-      }
-    }
-  ],
+Main sections include:
 
-  // 4. Verification Output
-  verifiedFindings: [
-    {
-      findingId: "string",
-      scholarshipName: "string",
-      verifiedClaims: ["string"],
-      eligibilityAssessment: {
-        status: "likely_eligible | partially_matches | insufficient_info | ineligible_indicator",
-        notes: "string"
-      },
-      confidence: "high | medium | low",
-      citations: ["sourceId"]
-    }
-  ],
-  conflicts: [
-    {
-      conflictId: "string",
-      scholarshipName: "string",
-      field: "deadline | award_amount | eligibility | application_process | other",
-      description: "string",
-      positions: [
-        { value: "string", sourceId: "string", sourceLabel: "string" }
-      ],
-      resolutionNote: "string"
-    }
-  ],
-  unansweredQuestions: ["string"],
+- Landing Page
+- Login and Registration
+- Dashboard
+- Research Workspace
+- Research Results
+- Student Profile
 
-  // 5. Report Output
-  finalReport: {
-    title: "string",
-    executiveSummary: "string",
-    scholarships: ["VerifiedScholarshipReportItem"],
-    conflictsSection: ["ConflictItem"],
-    unansweredQuestions: ["string"],
-    disclaimer: "string",
-    citationsMap: "Record<sourceId, CitationMetadata>"
-  },
+The frontend communicates with the backend through REST API requests.
 
-  // Execution metadata & errors
-  errors: [
-    { agent: "string", message: "string", recoverable: "boolean", timestamp: "ISO8601" }
-  ]
-};
+A sample-view option allows users and judges to explore the interface without registering.
+
+## 3.2 Backend Layer
+
+**Technologies:** Node.js, Express.js.
+
+The backend manages:
+
+- API routing and request handling.
+- User authentication using JWT.
+- Request validation using Zod.
+- Research session management.
+- Document processing and storage.
+- AI agent coordination.
+- Database communication.
+- Agent execution traces.
+
+---
+
+# 4. Multi-Agent AI Architecture
+
+ScholarshipSaathi uses five specialised agents coordinated through LangGraph.
+
+## Agent 1: Research Planner
+
+**File:** `planner.node.js`
+
+Responsibilities:
+- Understands the student's research question.
+- Identifies the main research objective.
+- Breaks the objective into smaller sub-questions.
+- Creates a structured research plan.
+- Supports an editable plan before execution.
+
+## Agent 2: Web Research
+
+**File:** `webResearch.node.js`
+
+Responsibilities:
+- Searches for relevant scholarship information.
+- Uses the web search tool.
+- Retrieves scholarship details from online sources.
+- Collects source URLs and supporting information.
+
+**External service:** Tavily Search API.
+
+## Agent 3: Document Research
+
+**File:** `docResearch.node.js`
+
+Responsibilities:
+- Analyses uploaded documents.
+- Retrieves relevant document content.
+- Searches available internal scholarship information.
+- Extracts useful findings for the research process.
+
+## Agent 4: Verification
+
+**File:** `verification.node.js`
+
+Responsibilities:
+- Examines research findings.
+- Identifies conflicting information.
+- Checks eligibility-related details.
+- Highlights missing or uncertain information.
+- Helps maintain source-backed research results.
+
+## Agent 5: Report
+
+**File:** `report.node.js`
+
+Responsibilities:
+- Organises verified research findings.
+- Generates structured reports.
+- Includes citations and relevant source information.
+- Presents conflicts and unanswered questions.
+- Includes appropriate research disclaimers.
+
+## 4.1 Shared Agent State
+
+**File:** `agents/state.js`
+
+The shared research state allows agents to exchange information throughout the workflow.
+
+It supports information such as:
+
+- Student profile and research question.
+- Research plan and sub-questions.
+- Web research findings.
+- Document research findings.
+- Verified findings.
+- Conflicts and uncertainties.
+- Final report.
+- Execution errors and metadata.
+
+---
+
+# 5. Research Execution Workflow
+
+ScholarshipSaathi follows a structured research process with human involvement.
+
+```mermaid
+flowchart TD
+    A[Student Research Question] --> B[Research Planner]
+    B --> C[Editable Research Plan]
+    C --> D{Plan Approved?}
+
+    D -->|No| C
+    D -->|Yes| E[Research Execution]
+
+    E --> F[Web Research Agent]
+    E --> G[Document Research Agent]
+
+    F --> H[Verification Agent]
+    G --> H
+
+    H --> I[Report Agent]
+    I --> J[Structured Research Report]
+    J --> K[Follow-up Questions]
 ```
 
-### 4.3 Agent Responsibilities
-1. **Research Planner Agent:** Parses the student's question + optional profile into 3–6 focused sub-questions, assigns `sourceTargets` (`web`, `documents`), and generates concrete search queries.
-2. **Web Research Agent:** Iterates over enabled sub-questions targeting `web`, invokes `webSearchTool`, extracts structured scholarship facts, and attaches exact URLs + snippets. Never invents URLs.
-3. **Document Research Agent:** Queries both `ScholarshipKB` (internal curated MongoDB collection) and `Document` chunks (user-uploaded PDFs/notes) via `docRetrievalTool`. Attaches `documentId` + `chunkIndex` + excerpt.
-4. **Verification Agent:** Groups findings by scholarship name, cross-checks deadlines/amounts/eligibility across web and document sources, records `conflicts[]` when sources disagree, drops or flags uncited claims, and outputs `unansweredQuestions[]` when data is missing.
-5. **Report Agent:** Generates the final structured report in Markdown + structured JSON sections, preserving inline citation keys (`[S1]`, `[S2]`) and appending the mandatory non-guarantee disclaimer.
+### Phase 1: Research Planning
+
+The Research Planner creates a structured research plan based on the student's requirements.
+
+The student can review and edit the plan before approving it.
+
+### Phase 2: Research Execution
+
+After approval, the system gathers information from web sources and available documents.
+
+### Phase 3: Verification
+
+The Verification Agent examines the collected information and identifies conflicts, uncertainties, or missing details.
+
+### Phase 4: Report Generation
+
+The Report Agent organises the findings into a structured research report.
+
+### Phase 5: Follow-Up
+
+Students can ask additional questions to continue their research.
 
 ---
 
-## 5. Database Collections & Document Models (MongoDB Atlas)
+# 6. Database Architecture — Supabase PostgreSQL
 
-### 5.1 `users`
-| Field | Type | Notes |
-|---|---|---|
-| `_id` | ObjectId | Primary key |
-| `name` | String | Required |
-| `email` | String | Unique, lowercase, indexed |
-| `passwordHash` | String | `bcrypt` hash (never returned in API responses) |
-| `profile` | Object | Optional `{ educationLevel, country, fieldOfStudy, gpaOrPercentage, targetYear }` |
-| `createdAt`, `updatedAt` | Date | Mongoose timestamps |
+ScholarshipSaathi uses **Supabase PostgreSQL** as its primary relational database.
 
-### 5.2 `research_sessions`
-| Field | Type | Notes |
-|---|---|---|
-| `_id` | ObjectId | Primary key |
-| `userId` | ObjectId (ref `User`) | Indexed |
-| `title` | String | Auto-generated short title from question |
-| `originalQuestion` | String | Required |
-| `status` | Enum | `PLAN_READY`, `RUNNING`, `COMPLETED`, `PARTIAL_FAILURE`, `FAILED` |
-| `researchPlan` | Object | `{ objective, subQuestions[] }` (user-editable) |
-| `citations` | Array | Normalized list of all sources (`sourceId`, `sourceType`, `title`, `url`, `documentId`, `snippet`) |
-| `conflicts` | Array | Detected conflicts from Verification Agent |
-| `report` | Object | Structured report from Report Agent |
-| `followUps` | Array | `[{ question, answerReport, createdAt }]` |
-| `createdAt`, `updatedAt` | Date | Mongoose timestamps |
+Database configuration is managed through:
 
-### 5.3 `documents` (User-Uploaded Files)
-| Field | Type | Notes |
-|---|---|---|
-| `_id` | ObjectId | Primary key |
-| `userId` | ObjectId (ref `User`) | Indexed |
-| `filename` | String | Original filename |
-| `mimeType` | String | `application/pdf`, `text/plain`, `text/markdown` |
-| `sizeBytes` | Number | File size |
-| `rawTextLength` | Number | Extracted character count |
-| `chunks` | Array | `[{ chunkIndex, text, keywords[] }]` |
-| `createdAt` | Date | Upload timestamp |
+```text
+backend/src/config/
+├── db.js
+├── env.js
+└── supabase.js
+```
 
-### 5.4 `scholarship_kb` (Internal Curated Knowledge Base)
-| Field | Type | Notes |
-|---|---|---|
-| `_id` | ObjectId | Primary key |
-| `name` | String | Text-indexed |
-| `provider` | String | Sponsoring organization |
-| `country` | String | Target study country or eligible nationality |
-| `educationLevels` | [String] | e.g., `["Undergraduate", "Masters"]` |
-| `fieldsOfStudy` | [String] | e.g., `["STEM", "All"]` |
-| `awardAmount` | String | Human-readable award summary |
-| `deadline` | String | Deadline text / cycle |
-| `eligibilitySummary` | String | Text-indexed criteria |
-| `officialUrl` | String | Reference URL |
-| `lastVerifiedAt` | Date | Seed/audit date |
+Database migrations are maintained in:
 
-### 5.5 `agent_traces`
-| Field | Type | Notes |
-|---|---|---|
-| `_id` | ObjectId | Primary key |
-| `sessionId` | ObjectId (ref `ResearchSession`) | Indexed (`sessionId`, `timestamp`) |
-| `runId` | String | Distinguishes initial run vs. follow-up run |
-| `agentName` | Enum | `ResearchPlanner`, `WebResearch`, `DocumentResearch`, `Verification`, `Report` |
-| `eventType` | Enum | `AGENT_STARTED`, `TOOL_CALLED`, `TOOL_RESULT`, `AGENT_COMPLETED`, `AGENT_FAILED` |
-| `status` | Enum | `running`, `success`, `empty`, `error` |
-| `toolName` | String \| null | e.g. `web_search`, `doc_retrieval` |
-| `toolInput` | Mixed \| null | Sanitized input parameters |
-| `toolOutputSummary` | Mixed \| null | Truncated/structured output summary + item count |
-| `errorMessage` | String \| null | Present on failure |
-| `durationMs` | Number \| null | Execution time |
-| `timestamp` | Date | Event timestamp |
+```text
+backend/src/db/migrations/
+├── 001_init.sql
+└── 002_storage_bucket.sql
+```
+
+## 6.1 Database Tables
+
+The initial database migration defines seven tables.
+
+### 1. users
+
+Stores registered student accounts.
+
+| Field | Description |
+|---|---|
+| id | UUID primary key |
+| name | Student name |
+| email | Unique email address, case-insensitive |
+| password_hash | Hashed password |
+| profile | Student profile in JSONB |
+| created_at | Account creation timestamp |
+| updated_at | Last update timestamp |
+
+### 2. documents
+
+Stores uploaded document metadata and Supabase Storage references.
+
+| Field | Description |
+|---|---|
+| id | UUID primary key |
+| user_id | Reference to users |
+| filename | Original file name |
+| mime_type | Supported document format |
+| size_bytes | File size |
+| raw_text_length | Extracted text length |
+| storage_bucket | Storage bucket name |
+| storage_path | Object path in storage |
+| created_at | Upload timestamp |
+
+### 3. document_chunks
+
+Stores extracted document text in searchable chunks.
+
+| Field | Description |
+|---|---|
+| id | UUID primary key |
+| document_id | Reference to documents |
+| user_id | Reference to users |
+| chunk_index | Position of the chunk |
+| text | Extracted text |
+| keywords | Associated keywords |
+| tsv | Generated full-text search vector |
+
+A GIN index on the generated `tsv` column supports PostgreSQL full-text search.
+
+### 4. scholarship_kb
+
+Stores curated scholarship information.
+
+| Field | Description |
+|---|---|
+| id | UUID primary key |
+| name | Scholarship name |
+| provider | Sponsoring organisation |
+| country | Scholarship country |
+| education_levels | Supported education levels |
+| fields_of_study | Eligible study fields |
+| award_amount | Award information |
+| deadline | Application deadline |
+| eligibility_summary | Eligibility requirements |
+| official_url | Official scholarship reference |
+| last_verified_at | Last verification timestamp |
+
+A generated search vector and GIN index support scholarship information retrieval.
+
+### 5. research_sessions
+
+Stores student research sessions and workflow information.
+
+| Field | Description |
+|---|---|
+| id | UUID primary key |
+| user_id | Reference to users |
+| title | Research session title |
+| original_question | Initial research question |
+| document_ids | Associated document IDs |
+| profile_snapshot | Student profile snapshot |
+| status | Research execution status |
+| plan_approved | Plan approval status |
+| research_plan | Editable research plan in JSONB |
+| report_id | Reference to generated report |
+| citations | Research citations |
+| errors | Research execution errors |
+| follow_ups | Follow-up question history |
+
+Supported statuses include `PLAN_READY`, `PLAN_APPROVED`, `RUNNING`, `COMPLETED`, `PARTIAL_FAILURE`, and `FAILED`.
+
+### 6. research_reports
+
+Stores generated research reports.
+
+| Field | Description |
+|---|---|
+| id | UUID primary key |
+| session_id | Associated research session |
+| user_id | Report owner |
+| run_id | Research execution identifier |
+| title | Report title |
+| executive_summary | Summary of findings |
+| scholarships | Scholarship findings in JSONB |
+| conflicts_section | Conflicting information |
+| unanswered_questions | Unanswered research questions |
+| warnings | Research warnings |
+| disclaimer | Research disclaimer |
+
+### 7. agent_traces
+
+Stores AI agent execution events.
+
+| Field | Description |
+|---|---|
+| id | UUID primary key |
+| session_id | Associated research session |
+| user_id | Associated user |
+| run_id | Research execution identifier |
+| agent_name | Executing agent |
+| event_type | Execution event |
+| status | Execution status |
+| tool_name | Tool used |
+| tool_input | Sanitised tool input |
+| tool_output_summary | Tool result summary |
+| error_message | Error information |
+| duration_ms | Execution duration |
+| timestamp | Event timestamp |
+
+Supported agents include ResearchPlanner, WebResearch, DocumentResearch, Verification, Report, and System.
 
 ---
 
-## 6. Tool Interfaces
+# 7. Supabase Storage Architecture
 
-### 6.1 Web Search Tool (`webSearchTool`)
-- **Purpose:** Search external scholarship pages through a modular provider interface (`webSearch.tool.js` → `providers/*`) so search providers can be swapped without touching any LangGraph agent node.
-- **Active Provider Selection:**
-  - **Production / With Key:** Uses `tavilySearch.provider.js` via `TAVILY_API_KEY`.
-  - **Development Fallback (No `TAVILY_API_KEY`):** Uses `mockSearch.provider.js`, returning clearly labelled development-only results (`provider: "mock"`, `isMock: true`) alongside the seeded `scholarship_kb` — never fabricating live search results or citations.
-- **Input Schema (Zod):**
-  ```json
-  {
-    "query": "string (min 3, max 300)",
-    "maxResults": "number (1..8, default 5)",
-    "includeDomains": "string[] (optional)"
-  }
-  ```
-- **Output Schema:**
-  ```json
-  {
-    "status": "success | empty | error",
-    "provider": "tavily | mock",
-    "isMock": "boolean",
-    "query": "string",
-    "results": [
-      {
-        "title": "string",
-        "url": "string",
-        "snippet": "string",
-        "publishedDate": "string | null"
-      }
-    ],
-    "error": "string | null"
-  }
-  ```
-- **Failure Handling:** On timeout/429/network error, returns `{ status: "error", provider, isMock, results: [], error: "..." }` instead of throwing an unhandled exception, allowing the Verification and Report agents to preserve other branches (`PARTIAL_FAILURE`) and note the gap.
+ScholarshipSaathi uses Supabase Storage for uploaded student documents.
 
-### 6.2 Document Retrieval Tool (`docRetrievalTool`)
-- **Purpose:** Search across both the user's uploaded `documents` and the internal `scholarship_kb` collection.
-- **Input Schema (Zod):**
-  ```json
-  {
-    "query": "string (min 2, max 300)",
-    "userId": "string",
-    "documentIds": "string[] (optional filter)",
-    "topK": "number (1..10, default 5)"
-  }
-  ```
-- **Output Schema:**
-  ```json
-  {
-    "status": "success | empty | error",
-    "query": "string",
-    "results": [
-      {
-        "sourceType": "uploaded_document | internal_kb",
-        "documentId": "string",
-        "title": "string",
-        "chunkIndex": "number",
-        "excerpt": "string",
-        "score": "number",
-        "officialUrl": "string | null"
-      }
-    ],
-    "error": "string | null"
-  }
-  ```
-- **MVP Retrieval Strategy:** MongoDB `$text` search + keyword/TF-IDF overlap scoring over `chunks` and `scholarship_kb` (fast, zero external vector DB setup, deterministic).
+**Bucket:** `scholarship-documents`
+
+The bucket is configured as private.
+
+| Configuration | Value |
+|---|---|
+| Bucket name | scholarship-documents |
+| Public access | Disabled |
+| Maximum file size | 5 MB |
+| Supported formats | PDF, TXT, Markdown |
+
+Supported MIME types:
+
+- `application/pdf`
+- `text/plain`
+- `text/markdown`
+- `text/x-markdown`
+
+Uploaded files are associated with document metadata stored in PostgreSQL.
+
+The document service manages document processing and storage operations.
 
 ---
 
-## 7. Citation & Conflict Handling Strategy
+# 8. External AI and Search Services
 
-1. **Normalized Citation Registry:**
-   - Every finding created by `WebResearch` or `DocumentResearch` receives a deterministic `sourceId` (`S1`, `S2`, ...).
-   - `sourceId` maps to either a web URL (`url`, `title`, `retrievedAt`) or a document reference (`documentId`, `title`, `chunkIndex`, `excerpt`).
-   - The Report Agent is instructed to cite only valid `sourceId`s present in `state.verifiedFindings`. A post-generation check strips or flags any `[Sx]` reference not found in the registry.
-2. **Conflict Detection:**
-   - The Verification Agent compares attributes (`deadline`, `awardAmount`, `eligibility`, `requiredDocuments`) for the same scholarship across multiple sources.
-   - If two sources report differing values (e.g., Internal KB says `$10,000` / `March 15` while Official Web Page says `$12,000` / `April 1`), it creates a `ConflictItem` listing both positions and their `sourceId`s.
-   - Conflicts are surfaced in a dedicated **Conflicts & Uncertainties** section in the report and highlighted in the UI `ConflictsPanel` rather than silently picking one.
-3. **Empty / Uncertain Data:**
-   - If a sub-question yields zero results, the Verification Agent adds it to `unansweredQuestions[]` so the student knows what could not be verified.
+## Google Gemini
+
+Used through the backend LLM service.
+
+Responsibilities:
+- AI-powered research planning.
+- Structured research processing.
+- Analysis of research findings.
+- Report generation.
+
+## Tavily Search
+
+Used for external web research.
+
+Responsibilities:
+- Discovering scholarship information.
+- Retrieving relevant online sources.
+- Providing search results to the Web Research Agent.
+
+## Mock Search Provider
+
+A development fallback provider is available through:
+
+`mockSearch.provider.js`
+
+The provider structure allows the search implementation to use Tavily or clearly labelled mock results depending on configuration.
+
+Mock results must not be represented as verified live web research.
 
 ---
 
-## 8. Technical Risks & 20-Hour Hackathon MVP Scope
+# 9. Backend Services and Middleware
 
-### 8.1 Technical Risks & Mitigations
-| Risk | Impact | Mitigation |
-|---|---|---|
-| **LangGraph.js State / Branch Merge Complexity** | Medium | Keep `ResearchState` flat with typed reducers; isolate all 5 agents as pure node functions in `agents/nodes/`. |
-| **LLM JSON Parse / Schema Drift** | High | Use Gemini structured output + Zod `.safeParse()` with 1 automatic repair retry and graceful fallback. |
-| **Web Search Rate Limits / Empty Results** | Medium | Cache identical search queries per session; handle `empty`/`error` tool status cleanly in Verification Agent. |
-| **PDF Parsing Edge Cases** | Medium | Limit MVP uploads to text-based PDFs (`pdf-parse`) and `.txt`/`.md` under 5 MB; reject scanned image PDFs with a clear message. |
-| **Two-Developer Merge Conflicts** | Medium | Freeze `docs/API_CONTRACT.md` early; Dev A owns `backend/`, Dev B owns `frontend/`. |
+## 9.1 Services
 
-### 8.2 Realistic 20-Hour MVP Scope
-- **In Scope (Must-Have for Demo):**
-  - JWT Auth (Register/Login) + basic student profile.
-  - Curated `scholarship_kb` seed (15–20 real scholarships) + PDF/TXT document upload.
-  - Full 5-agent pipeline: Editable Plan → Web + Doc/KB Research → Verification (with conflict detection) → Structured Report.
-  - Visible Agent Execution Trace panel (live SSE + persisted logs showing tool names, inputs, outputs, status).
-  - Follow-up question support on completed reports.
-- **Out of Scope (Post-Hackathon):**
-  - Vector embeddings / Pinecone / pgvector (use MongoDB text + keyword scoring for MVP).
-  - OCR for scanned PDFs.
-  - Multi-user real-time collaboration or email notifications.
-  - Automated scholarship application submission (explicitly prohibited).
+| Service | Responsibility |
+|---|---|
+| auth.service.js | Authentication operations |
+| document.service.js | Document processing and storage |
+| llm.service.js | Gemini integration |
+| research.service.js | Research workflow and session management |
+| trace.service.js | Agent execution trace management |
+
+## 9.2 Middleware
+
+| Middleware | Responsibility |
+|---|---|
+| error.middleware.js | Centralised error handling |
+| rateLimit.middleware.js | Request rate limiting |
+| upload.middleware.js | Document upload handling |
+| validate.middleware.js | Request validation |
+
+## 9.3 API Routes
+
+| Route File | Responsibility |
+|---|---|
+| auth.routes.js | Registration and login |
+| document.routes.js | Document operations |
+| health.routes.js | Backend health checks |
+| research.routes.js | Research sessions and execution |
+
+## 9.4 Validators
+
+Zod schemas are maintained in:
+
+- `auth.validator.js`
+- `document.validator.js`
+- `research.validator.js`
+
+These validate incoming requests and help maintain predictable data structures.
+
+---
+
+# 10. Security Architecture
+
+Security is an important part of ScholarshipSaathi.
+
+### Authentication
+- JWT-based authentication.
+- Password hashing.
+- Protected backend endpoints.
+
+### Database Security
+- PostgreSQL Row-Level Security enabled on all seven application tables.
+- Backend ownership checks using the authenticated user ID.
+- Foreign-key constraints and cascading deletion for associated user data.
+
+### Document Security
+- Private Supabase Storage bucket.
+- Supported MIME-type restrictions.
+- File-size restrictions.
+- User-associated document records.
+
+### API Security
+- CORS configuration.
+- Request validation.
+- Rate limiting.
+- Centralised error handling.
+
+### Secret Management
+
+Sensitive configuration is maintained in backend environment variables.
+
+Examples include:
+
+- `DATABASE_URL`
+- `SUPABASE_SERVICE_ROLE_KEY`
+- `GEMINI_API_KEY`
+- `TAVILY_API_KEY`
+- `JWT_SECRET`
+
+These values must never be committed to the public repository or exposed in frontend code.
+
+---
+
+# 11. Deployment Architecture
+
+ScholarshipSaathi uses separate hosting services for the frontend and backend.
+
+| Component | Platform |
+|---|---|
+| Frontend | Vercel |
+| Backend | Render |
+| Database | Supabase PostgreSQL |
+| Document Storage | Supabase Storage |
+| AI Model | Google Gemini |
+| Web Search | Tavily |
+
+The frontend communicates with the deployed backend through the configured API base URL.
+
+The backend connects to Supabase and external AI/search services using server-side environment variables.
+
+---
+
+# 12. Technical Scope and Future Improvements
+
+## Current Project Scope
+
+- Student registration and login.
+- Student profile management.
+- Scholarship discovery interface.
+- Editable AI research planning.
+- Five-agent research workflow.
+- Web research integration.
+- Uploaded document analysis.
+- Verification and conflict identification.
+- Structured research reports.
+- Agent execution traces.
+- Sample-view access for demonstration.
+
+## Potential Future Improvements
+
+- More scholarship data sources.
+- Advanced semantic document search.
+- Improved scholarship matching.
+- Automated deadline reminders.
+- Multilingual scholarship research.
+- More detailed research analytics.
+- OCR support for scanned documents.
+
+---
+
+# 13. Important Demonstration Disclaimer
+
+Some scholarship opportunities and research results shown in the demonstration use illustrative sample data for UI preview purposes.
+
+They are not verified live scholarship recommendations.
+
+Students should always confirm eligibility, deadlines, and application requirements through official scholarship sources.
+
+---
+
+# 14. Conclusion
+
+ScholarshipSaathi combines modern web technologies, relational database architecture, and a specialised multi-agent AI workflow to simplify scholarship research.
+
+By bringing research planning, information discovery, document analysis, verification, and reporting into one platform, ScholarshipSaathi aims to make educational funding information more organised, accessible, and easier to understand.
+
+**ScholarshipSaathi — Making scholarship research simpler, smarter, and more accessible.**
