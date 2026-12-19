@@ -11,10 +11,13 @@ import researchRoutes from './routes/research.routes.js';
 
 const app = express();
 
+
 const allowedOrigins = env.CORS_ORIGIN
   .split(',')
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/$/, ''))
   .filter(Boolean);
+
+app.use(helmet());
 
 app.use(
   cors({
@@ -28,6 +31,7 @@ app.use(
     credentials: true,
   })
 );
+
 app.use(express.json({ limit: '1mb' }));
 app.use('/api', generalLimiter);
 
